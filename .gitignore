@@ -7,8 +7,8 @@ config.toml
 # Runtime workspace data
 workspace/
 
-# Local Skills
-/skills/
+# Site-specific Skills stay local; shared Skills are versioned
+/skills/search/jobs/sites/
 
 # Python environment and build artifacts
 .venv/

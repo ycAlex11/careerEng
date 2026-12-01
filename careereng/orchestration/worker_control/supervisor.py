@@ -43,8 +43,9 @@ class NativeWorkerControlSupervisor:
             work_item_id=persisted.work_item_id,
             statuses={WorkerCommandStatus.PENDING, WorkerCommandStatus.CLAIMED},
         )
-        if any(
+        if persisted.kind != WorkerCommandKind.GUIDANCE and any(
             row.command_id != persisted.command_id
+            and row.kind != WorkerCommandKind.GUIDANCE
             and row.sequence < persisted.sequence
             and row.status == WorkerCommandStatus.CLAIMED
             for row in earlier
@@ -73,7 +74,7 @@ class NativeWorkerControlSupervisor:
             self._materialize(command, worker)
             actions = self._executable_for_command(command.command_id)
             materialized.extend(actions)
-            if self.actions.for_command(command.command_id):
+            if command.kind != WorkerCommandKind.GUIDANCE and self.actions.for_command(command.command_id):
                 break
         return materialized
 
@@ -270,17 +271,12 @@ class NativeWorkerControlSupervisor:
         command = self.inbox.get(command_id)
         if not applied:
             self.actions.supersede_dependents(action.action_id, error=error)
-            from .boundary import WorkerCommandBoundary
-
-            received = command.kind == WorkerCommandKind.GUIDANCE and bool(
-                WorkerCommandBoundary(self.workspace).receipt(command_id)
-            )
-            if command.status == WorkerCommandStatus.CLAIMED and not received:
+            if command.status == WorkerCommandStatus.CLAIMED:
                 command = self.inbox.transition(command_id, status=WorkerCommandStatus.FAILED, error=error)
             return action, command
         command_actions = self.actions.for_command(command_id)
         if command_actions and all(row.status == WorkerActionStatus.APPLIED for row in command_actions):
-            if command.status == WorkerCommandStatus.CLAIMED and command.kind != WorkerCommandKind.GUIDANCE:
+            if command.status == WorkerCommandStatus.CLAIMED:
                 command = self.inbox.transition(command_id, status=WorkerCommandStatus.APPLIED)
         return action, command
 
@@ -423,12 +419,6 @@ class NativeWorkerControlSupervisor:
             return self.actions.transition(action_id, status=WorkerActionStatus.CLAIMED)
 
     def _materialize(self, command: WorkerCommand, worker: dict) -> list[WorkerAction]:
-        if command.kind == WorkerCommandKind.GUIDANCE and any(
-            earlier.sequence < command.sequence
-            for earlier in self.inbox.list(work_item_id=command.work_item_id, site_key=command.site_key,
-                                           statuses={WorkerCommandStatus.CLAIMED})
-        ):
-            return []
         obsolete = command.expected_control_epoch != int(worker.get("control_epoch") or 0)
         terminal_action = is_terminal_work(str(worker.get("work_state") or "")) and command.kind not in {
             WorkerCommandKind.PAUSE, WorkerCommandKind.CANCEL,
@@ -440,6 +430,20 @@ class NativeWorkerControlSupervisor:
         existing = self.actions.for_command(command.command_id)
         if existing:
             return existing
+        if command.kind == WorkerCommandKind.GUIDANCE:
+            if (not worker.get("agent_id") or worker.get("desired_state") != "running"
+                    or worker.get("work_state") not in {"queued", "running"}):
+                return []
+            self.inbox.transition(command.command_id, status=WorkerCommandStatus.CLAIMED)
+            return [self.actions.enqueue(create_worker_action(
+                kind=WorkerActionKind.SEND, agent_id=str(worker["agent_id"]),
+                work_item_id=command.work_item_id, site_key=command.site_key,
+                batch_id=command.batch_id, control_epoch=int(worker.get("control_epoch") or 0),
+                payload={"command_id": command.command_id, "command_sequence": command.sequence,
+                         "command_kind": command.kind.value, "message": command.message,
+                         "worker_revision": int(worker.get("revision") or 0),
+                         "resource_policy": "unchanged"},
+            ))]
         if (
             str(worker.get("desired_state") or "running") == "paused"
             and command.kind not in {WorkerCommandKind.RESUME, WorkerCommandKind.PAUSE, WorkerCommandKind.CANCEL}
@@ -482,13 +486,6 @@ class NativeWorkerControlSupervisor:
             "resource_policy": str(worker.get("browser_policy") or "unchanged"),
         }
         message = command.message
-        if command.kind == WorkerCommandKind.GUIDANCE:
-            message = (
-                f"CareerEng guidance {command.command_id}; work_item_id={command.work_item_id}; "
-                f"expected_control_epoch={command.expected_control_epoch}. "
-                "Acknowledge received then applied or failed with careereng_ack_worker_guidance; "
-                "do not execute an already acknowledged command twice.\n\n" + message
-            )
         if command.kind == WorkerCommandKind.RECOVERY:
             base_payload["expected_activity_revision"] = int(worker.get("activity_revision") or 0)
         planned: list[WorkerAction] = []

@@ -29,14 +29,6 @@ class RetrievalHistoryTransition:
 
 
 @dataclass(frozen=True)
-class PhaseCompletionGate:
-    """Whether a declared phase may be completed from current shared state."""
-
-    allowed: bool
-    message: str = ""
-
-
-@dataclass(frozen=True)
 class RetrievalPaginationGate:
     """Whether a pagination request is compatible with shared retrieval state."""
 
@@ -48,8 +40,8 @@ def record_retrieval_history_evidence(phase_memory: Any, structured: dict[str, A
     """Persist generic history-stop confirmation state after ``record_jobs``.
 
     ``stop_recommended`` remains evidence from storage, not a terminal command.
-    The first matching page requires one further recorded page before completion
-    can be accepted. A non-matching confirmation page clears the pending stop.
+    Confirmation progress is evidence for the LLM's Skill-driven decision,
+    not a prerequisite for every completion. A non-matching page clears it.
     """
 
     if phase_memory is None or not isinstance(structured, dict):
@@ -78,7 +70,8 @@ def record_retrieval_history_evidence(phase_memory: Any, structured: dict[str, A
     if streak == 1:
         message = (
             "The current recorded retrieval page reached the history-stop threshold. "
-            "This is advisory evidence only: record one real next results page before completing retrieval."
+            "This is advisory evidence only: history-based stopping needs another qualifying page. "
+            "If another active Skill stop condition is met, finish retrieval without another page."
         )
         phase_memory.drop(RETRIEVAL_HISTORY_STOP_CONFIRMED_KEY)
         phase_memory.set_pending(key=RETRIEVAL_HISTORY_STOP_PENDING_KEY, text=message)
@@ -90,25 +83,6 @@ def record_retrieval_history_evidence(phase_memory: Any, structured: dict[str, A
     return RetrievalHistoryTransition(action="confirmation_recorded", message=message, streak=streak)
 
 
-def phase_completion_gate(*, phase_slug: str, result_status: str, phase_memory: Any) -> PhaseCompletionGate:
-    """Reject only a premature terminal result required by shared progression."""
-
-    if str(phase_slug or "").strip() != "job_retrieval":
-        return PhaseCompletionGate(allowed=True)
-    if str(result_status or "").strip().lower() != "done":
-        return PhaseCompletionGate(allowed=True)
-    pending = str(getattr(phase_memory, "pending", {}).get(RETRIEVAL_HISTORY_STOP_PENDING_KEY) or "").strip()
-    if not pending:
-        return PhaseCompletionGate(allowed=True)
-    return PhaseCompletionGate(
-        allowed=False,
-        message=(
-            "Retrieval cannot complete yet: the first history-stop page still requires one real next results page "
-            "to be recorded. Follow the active site Skill for pagination."
-        ),
-    )
-
-
 def retrieval_pagination_gate(*, phase_slug: str, phase_memory: Any) -> RetrievalPaginationGate:
     """Apply the generic confirmation-page contract before another pagination action."""
 
@@ -118,7 +92,7 @@ def retrieval_pagination_gate(*, phase_slug: str, phase_memory: Any) -> Retrieva
     if pending:
         return RetrievalPaginationGate(
             allowed=True,
-            message="The history-stop threshold needs one confirmation page. One next-results action is allowed; record that page before completing retrieval.",
+            message="History-based stopping needs another qualifying page. Follow the active Skill; another stop condition may already allow completion without pagination.",
         )
     confirmed = str(getattr(phase_memory, "confirmed", {}).get(RETRIEVAL_HISTORY_STOP_CONFIRMED_KEY) or "").strip()
     streak = _phase_metric(phase_memory, RETRIEVAL_HISTORY_STOP_STREAK_KEY)

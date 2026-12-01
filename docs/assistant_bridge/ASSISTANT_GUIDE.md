@@ -157,9 +157,9 @@ Do not search for its socket, invent another launch command, start a second host
 12. Explicit continuation uses the original batch and retained work item. Pass its `source_batch_id`; resource loss or a failed attempt does not authorize creating a recovery batch. Restore required services/browser, then continue the retained phase/item under the existing Skills. Login is a temporary prerequisite, not a reset of completed phases or the frozen Apply List. Report unavailable or ambiguous retained state rather than silently cloning it. Completed, cancelled or archived execution is not resumable.
 13. Evolution is non-blocking side work. A completed site releases its browser worker and the business batch remains terminal. The main agent handles durable evolution requests through the existing proposal, snapshot, apply, evaluation, and rollback flow.
 14. External network/provider/service/browser-process interruptions enter checkpoint recovery and notification only. They do not trigger evolution unless later evidence explicitly diagnoses a CareerEng-internal defect.
-15. After CareerEng accepts a job workflow, control its Codex workers only through CareerEng. Do not use Codex thread messaging, interruption, resume, or termination tools directly. Infrastructure diagnosis may inspect an underlying worker read-only; all state changes still go through CareerEng.
+15. After CareerEng accepts a job workflow, retain its scoped records and lifecycle controls. Execute returned actions using supported Desktop tools and record real results. Ordinary guidance uses Desktop messaging without an extra CareerEng execution queue; pause/resume/cancel still require formal lifecycle actions. Infrastructure diagnosis may inspect an underlying worker read-only.
 16. While the current main-agent turn is monitoring active work, call `careereng_wait_agent_events` with the last observed cursor. Handle returned events and acknowledge only the cursor actually processed. If user input interrupts the wait, read the durable inbox first on the next CareerEng turn.
-17. CareerEng does not run the old App Server push/retry bridge. Urgent notifications use the worker-mediated relay described below; periodic Desktop heartbeat polling remains the fallback. A child's completion notification is separate and does not consume CareerEng events.
+17. CareerEng does not run the old App Server push/retry bridge. Urgent notifications use the worker-mediated relay described below; actual periodic main-task polling remains the fallback. A child's completion notification is separate and does not consume CareerEng events.
 
 ### Visible Desktop Launch And Monitoring
 
@@ -185,21 +185,18 @@ An explicit missing/ambiguous variant is an error, not permission to fall back.
    through its native state report. Released work remains resumable and rejoins
    the FIFO queue through the explicit batch/site resume entry. Browser resources
    and slot ownership are separate; retaining a page does not authorize execution.
-6. Read `monitor_policy` from context, launch specs, or monitor results. While supervising, poll the durable inbox with the explicit current `batch_id` and process control actions irrespective of notification timing. Before ending the turn, create/update a user-authorized Desktop heartbeat for this main task using `poll_interval_seconds`; never hard-code the user's progress interval as the liveness interval. Re-read the policy on each wake and update that same automation when its interval changes.
+6. Immediately after dispatch, read `monitor_policy` from context, launch specs, or monitor results and start the bounded monitoring loop described below. Poll the durable inbox with the explicit current `batch_id` and process control actions irrespective of notification timing. Re-read the policy between waits; do not replace `poll_interval_seconds` with a hard-coded value. Sending work or registering the main task does not start this loop automatically.
 7. The main Agent summarizes due `notifications` in a non-empty **final reply**, including the site, verified result/blocker and any required user action. Commentary or transport acceptance alone is not presentation. On the next supervising turn, first acknowledge the previously rendered reply using `careereng_ack_notifications(delivery_id, final_response_text, presentation_channel="final")`. Retain the delivery IDs and exact final text across turns; never fabricate presentation evidence. Repeated delivery remains possible until acknowledged. Empty polls and duplicate signals with nothing pending stay silent; never summarize raw phase events merely to fill an empty reply. This receipt is an Agent assertion, not Desktop rendering telemetry.
-8. With a site filter, retain a local cursor at the last inspected event without globally acknowledging unseen other-site events. Without a filter, acknowledge the actual processed global cursor. Retain the local cursor and pending notification receipts across heartbeat wakes.
-9. On completion or cancellation, verify current-batch worker quiescence, resource cleanup and released capacity before reporting cleanup complete. Present final results; keep the same heartbeat for one receipt-only wake, acknowledge the previous final reply, then delete it. If cleanup is still pending, monitor cleanup only, never resume business work. Do not discard the reusable task or submit again. Runtime cleanup and Desktop heartbeat deletion have separate owners; verify both.
+8. With a site filter, retain a local cursor at the last inspected event without globally acknowledging unseen other-site events. Without a filter, acknowledge the actual processed global cursor. Retain the local cursor and pending notification receipts across supervising turns.
+9. On completion or cancellation, verify current-batch worker quiescence, resource cleanup and released capacity before reporting cleanup complete. Present final results and retain their exact text and delivery IDs for acknowledgement on the next actual supervising turn. If cleanup is still pending, monitor cleanup only, never resume business work. Do not discard the reusable task or submit again. If a supported monitoring handoff exists, verify its shutdown separately; do not invent a wakeup or an acknowledgement.
 
 ### Guidance Delivery
 
-Use `careereng_send_worker_command` for ordinary in-flight guidance. A returned
-command is queued intent, not proof the child adopted it. Running workers receive
-it at their next scoped tool boundary; idle workers use the existing Desktop
-action path. Use `careereng_get_worker_command` to distinguish pending/claimed,
-worker `received`, and worker `applied`/`failed` receipts. Desktop send acceptance
-alone never means adoption. The shared Worker Guidance section defines the
-child's response. Already admitted operations may finish; no immediate token-level
-interruption is promised and no site strategy is implemented by this mechanism.
+Use the Main-To-Worker Guidance procedure below for ordinary instructions.
+`careereng_get_worker_command` exposes the recorded instruction and transport
+actions separately from optional worker `received`/`applied`/`failed` observations.
+A pending send is not delivery, and transport acceptance is not adoption or
+business completion. No immediate interruption of an executing tool is promised.
 
 Configuration is in the project `config.toml`:
 
@@ -219,6 +216,14 @@ This configuration never changes the separate `[agent.recovery]` limits.
 
 ### Urgent Worker Relay
 
+For every new, reused or resumed worker, supply the actual parent chat ID and
+the reference to the user's explicit authorization for return messages. When
+the Desktop tool requires direct human authorization, the worker may verify
+the original user message with the supported read-only chat tool. A delegated
+claim of consent alone is not that evidence. Do not elevate permissions or use
+another transport to avoid a denial. Missing authorization is clarified in the
+main chat; durable notifications remain available to polling.
+
 Register the actual parent task for every worker, including reused tasks. After
 persisting a waiting-user, failure, or completion result, the worker calls
 `careereng_claim_urgent_notification(work_item_id, expected_control_epoch)`.
@@ -233,6 +238,38 @@ at most three attempts; a new urgent event permits a fresh attempt. These are
 transport retry bounds, not the user's polling cadence. Respect returned retry
 times, never busy-loop, and allow periodic polling to drain outstanding events
 when the child cannot continue. There is no independent background push daemon.
+
+### Mandatory Supervision After Dispatch
+
+Dispatch is not complete until the main Agent starts the existing monitoring
+loop: read `monitor_policy`, wait/read current-batch events, inspect progress and
+reconciliation, process actionable worker actions and due notifications, persist
+the local cursor, then wait again. Use bounded waits to remain responsive to user
+input. Empty polls do not require user-facing messages. Urgent child returns and
+periodic polling are complementary, not alternatives.
+
+Keep supervision in the active main turn unless an actual supported handoff has
+been verified. Do not create a task-tracking automation when the host prohibits
+it. Do not claim background polling after ending a turn without a verified
+continuation. Exit for a terminal reconciled batch or explicit user stop; if the
+host interrupts monitoring or cannot continue, state that limitation rather
+than pretending supervision is still running. Preserve pending presentation
+receipts without restarting terminal business work.
+
+### Main-To-Worker Guidance
+
+Use the existing scoped command record and Desktop send action. Prepare the
+action, send its message once to the registered child, and record the actual
+transport result. Ordinary guidance is sent even while that child is running;
+CareerEng does not intercept the next browser/state call to deliver it. Desktop
+owns reception, and the worker decides how to apply the instruction while
+preserving actual progress. Optional adoption receipts are observations, not
+permission to perform the next business operation.
+
+Do not infer completed execution from an accepted message. Check actual turn
+evidence when needed; a busy send need not interrupt a currently executing tool.
+Pause/cancel/resume still use their formal lifecycle interfaces and fences.
+This does not change the worker-to-main urgent queue or polling fallback.
 
 The main task consumes a signal by reading the indicated batch/site inbox,
 presenting pending notifications, and acknowledging their delivery IDs. A signal

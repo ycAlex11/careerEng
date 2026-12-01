@@ -11,6 +11,19 @@ code during migration, not a reason to extend the old boundaries.
 
 ## Identity And Lifecycle Reconciliation
 
+Browser-session reads normalize missing and legacy fields in memory only.
+Initialization and migration are explicit writes. Session updates merge owned
+fields against the latest persisted record under the shared workspace mutex,
+then atomically replace the file so readers never observe partial JSON.
+Callers must not submit stale whole-session snapshots as status patches.
+
+LLM/Skills own business completion judgments. The runtime validates scoped
+reports and persisted terminal state before counting a normal completed run;
+intermediate phase results, user waits, pause and resume are not completions.
+Generation retirement uses the existing formal close/observed-quiescence
+contract, never an intermediate report. Exploration readiness thresholds are
+independent of worker-generation accounting.
+
 Explicit continuation retains batch, work-item identity, frozen outputs and
 completed progress regardless of elapsed time. Browser recreation and login
 restore access, not business identity. Resolve retained work from the durable
@@ -81,22 +94,27 @@ before reuse. The Runtime Host does not shut down while cleanup is unresolved.
 
 ### Communication Delivery Boundaries
 
-`orchestration/worker_control/boundary.py` delivers ordinary guidance from the
-existing inbox before the next scoped browser/state operation. It preserves
-control-epoch fencing and records worker receipt and adoption separately from
-Desktop transport acceptance. An already admitted operation or explicit browser
-sequence finishes normally; pending guidance prevents the next operation until
-the worker acknowledges adoption or failure. Python never interprets its business
-content or changes job selection on behalf of the worker.
+Ordinary main-to-worker guidance is recorded through the existing command/action
+stores and delivered by Desktop, whether the registered worker is busy or idle.
+It does not wait for adoption of earlier guidance, interrupt a turn, or block
+scoped browser/state operations. Desktop owns native message reception; the LLM
+owns interpretation and execution. CareerEng does not perform semantic deduplication
+or choose business execution order. Registration, execution admission and control
+epoch checks still prevent messaging obsolete or user-paused execution scopes.
 
-`careereng_ack_worker_guidance` records worker receipt/adoption; the read-only
-`careereng_get_worker_command` exposes that receipt separately from Desktop
-transport actions. Receipts live alongside the existing command inbox under
-`sessions/worker_commands/receipts.json`, protected by the inbox lock. Pending
-Desktop sends are superseded after boundary receipt; already claimed sends may
-finish but cannot erase that receipt. A persisted terminal receipt is reconciled
-back into the command after an interrupted write. No separate command queue or
-site-policy engine is introduced.
+`careereng_ack_worker_guidance` records worker receipt/adoption separately from
+the Desktop transport receipt. Neither receipt replaces durable phase/job results.
+Transport acceptance settles the send action, not the business instruction.
+Worker receipts are optional observations and cannot gate later messages or
+browser operations. Existing lifecycle pause/resume/cancel and resource ownership
+remain formal controls, not ordinary guidance. A stop message is not evidence
+that an in-flight submission stopped; record its actual result before proceeding.
+
+Runtime Host transport failures remain exceptions. Valid host operation failures
+retain their complete structured response in a distinct request exception; the
+MCP transport adapter returns those fields to the caller without interpreting
+them or declaring the host unavailable. This includes legacy guidance responses
+while a deployed Host is awaiting reload.
 
 The main Agent owns user-facing summaries. Notification acknowledgement requires
 non-empty final-response text and preserves it with the delivery receipt. This is
@@ -675,6 +693,12 @@ not a terminal command: the shared engine tracks any required confirmation
 progress while the active Skill remains responsible for site pagination and
 workflow policy.
 
+Pending history confirmation is not a veto on a worker's phase completion.
+The LLM evaluates independent stopping conditions under the active Skill and
+reports its decision through the existing phase-result contract. The runtime
+persists history evidence without parsing dates, interpreting completion prose,
+or requiring an extra page when the worker stops for another Skill reason.
+
 For `native_agent`, creating a work order is not sufficient to call a batch
 agent-active. CareerEng exposes durable launch specifications, and the Codex
 Desktop main Agent creates each worker through the already-running Desktop App
@@ -881,7 +905,8 @@ reopen a cancelled or released item.
 Worker commands and worker actions are separate durable layers. A command is
 the caller's ordered intent (`guidance`, `redirect`, `resume`, `pause`,
 `cancel`, or `recovery`) and remains valid independently of Desktop transport
-availability. The command arbiter evaluates only generic lifecycle facts and
+availability. Ordinary guidance materializes a Desktop send directly; the
+command arbiter evaluates only lifecycle commands' generic lifecycle facts and
 turn-boundary safety. Its result is materialized as one or more native actions
 (`spawn`, `send`, `interrupt`, `resume`, or `close`) for the main Agent to
 execute and acknowledge. Removing an App Server adapter must never remove the

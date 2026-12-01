@@ -41,7 +41,6 @@ from careereng.orchestration.commands.state_tools import (
 )
 from careereng.orchestration.engine.phase_orchestration import (
     is_pagination_action,
-    phase_completion_gate,
     retrieval_pagination_gate,
 )
 from careereng.platform.web_control import execute_browser_sequence
@@ -3336,15 +3335,6 @@ class BrowserPhaseRuntime:
                         break
 
                 if name == "phase_result":
-                    completion_gate = phase_completion_gate(
-                        phase_slug=phase.slug,
-                        result_status=str(arguments.get("status") or ""),
-                        phase_memory=phase_memory,
-                    )
-                    if not completion_gate.allowed:
-                        history_items = [self._context_item(completion_gate.message)]
-                        retry_requested = True
-                        break
                     return BrowserPhaseResult(
                         status=str(arguments.get("status") or "blocked"),
                         reason_tag="phase_result",

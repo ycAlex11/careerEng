@@ -19,6 +19,7 @@ class WorkerCommandKind(StrEnum):
 
 
 class WorkerCommandDelivery(StrEnum):
+    DESKTOP = "desktop"
     NEXT_BOUNDARY = "next_boundary"
     INTERRUPT_THEN_REPLACE = "interrupt_then_replace"
     ACTIVATE = "activate"
@@ -34,7 +35,7 @@ class WorkerCommandStatus(StrEnum):
 
 
 _DEFAULT_DELIVERY = {
-    WorkerCommandKind.GUIDANCE: WorkerCommandDelivery.NEXT_BOUNDARY,
+    WorkerCommandKind.GUIDANCE: WorkerCommandDelivery.DESKTOP,
     WorkerCommandKind.REDIRECT: WorkerCommandDelivery.INTERRUPT_THEN_REPLACE,
     WorkerCommandKind.RESUME: WorkerCommandDelivery.ACTIVATE,
     WorkerCommandKind.PAUSE: WorkerCommandDelivery.INTERRUPT_THEN_REPLACE,

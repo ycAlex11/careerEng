@@ -143,7 +143,7 @@ class SiteTools:
         entry_url = str(row.get("base_url") or "")
         status = str(row.get("status") or "active")
         skill = self._site_skill_state(site_id)
-        session = self.site_store.ensure_browser_session(site_id)
+        session = self.site_store.load_browser_session(site_id)
         skill_path = self._display_path(skill.get("path") or "")
         apply_enabled = bool(skill.get("apply_enabled"))
         allow_apply = bool(apply_requested and apply_enabled)

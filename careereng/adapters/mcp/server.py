@@ -24,6 +24,7 @@ from careereng.career.applications.job_store import JobStore, TERMINAL_BATCH_STA
 from careereng.career.applications.site_modes import SITE_MODES
 from careereng.career.applications.site_store import SiteStore
 from careereng.platform.runtime_host import RUNTIME_HOST_PROTOCOL_VERSION, runtime_host_client, runtime_host_status
+from careereng.platform.runtime_host.errors import RuntimeHostRequestError
 from careereng.platform.project_state import AgentEventStore
 from careereng.platform.project_state.notifications import AgentNotificationStore
 from careereng.platform.project_state.urgent_relay import UrgentNotificationRelay
@@ -105,6 +106,12 @@ class CareerEngMCPRuntime:
         # The desktop adapter must never create a browser-owning process inside
         # its own sandbox. A user-owned Runtime Host is the only execution owner.
         return runtime_host_client(project_root=self.project_root, workspace=self.workspace, autostart=False)
+
+    def host_request(self, operation: str, payload: dict | None = None, **kwargs) -> dict:
+        try:
+            return self.host_client().request(operation, payload, **kwargs)
+        except RuntimeHostRequestError as exc:
+            return exc.response
 
 
 def _compact_batch(batch: dict[str, Any] | None, *, site_store: SiteStore | None = None) -> dict[str, Any]:
@@ -857,7 +864,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
                 readiness = {}
                 for attempt in range(2):
                     try:
-                        readiness = runtime.host_client().request(
+                        readiness = runtime.host_request(
                             "agent_bridge_browser_list_tools",
                             {"site_key": scope["site_key"], **_work_item_fence_payload(scope)},
                         )
@@ -1062,7 +1069,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
                 }
             elif requested in {"apply_facts", "full_cv", "full_persona", "history_view"}:
                 scope = _active_work_item_scope(runtime, work_item_id)
-                response = runtime.host_client().request(
+                response = runtime.host_request(
                     "agent_bridge_read_context_resource",
                     {
                         "site_key": scope["site_key"],
@@ -1071,7 +1078,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
                     },
                 )
                 if not response.get("ok"):
-                    return {"ok": False, "error": str(response.get("error") or "context resource unavailable")}
+                    return response
                 resource_result = response.get("result") if isinstance(response.get("result"), dict) else {}
                 value = resource_result.get("content") if isinstance(resource_result.get("content"), list) else resource_result
                 resource = {
@@ -1150,7 +1157,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
         parent = str(runtime.agent_events().main_agent_registration().get("thread_id") or "")
         if backend == "codex" and not parent:
             return {"ok": False, "accepted": False, "error": "register the main agent before starting a Codex batch"}
-        result = runtime.host_client().request(
+        result = runtime.host_request(
             "start_jobs_batch",
             {
                 "parent_agent_id": parent,
@@ -1187,7 +1194,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
         resume_message = str(message or "").strip() or f"{site_key} done"
         effective_command_id = str(command_id or make_id("worker_command"))
         work_items = WorkItemStore(runtime.workspace)
-        result = runtime.host_client().request(
+        result = runtime.host_request(
             "fresh_snapshot_resume",
             {
                 "session_id": session_id,
@@ -1253,7 +1260,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
         interrupt_current_turn: bool = False,
         command_id: str = "",
     ) -> dict[str, Any]:
-        """Persist ordered worker intent and materialize it at a safe boundary."""
+        """Record guidance for Desktop delivery, or request an explicit lifecycle redirect."""
         workers = [row for row in runtime.native_workers().list(active_only=True) if row.get("site_key") == site_key]
         if not workers:
             return {"ok": False, "error": f"no active native worker for site={site_key}"}
@@ -1279,7 +1286,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
     @server.tool()
     def careereng_pause_jobs_batch(batch_id: str, site_key: str = "") -> dict[str, Any]:
         """Pause a batch without converting its current site state into a blocker."""
-        result = runtime.host_client().request(
+        result = runtime.host_request(
             "pause_jobs_batch",
             {"batch_id": batch_id, "site_key": site_key},
         )
@@ -1298,7 +1305,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
     @server.tool()
     def careereng_stop_site(batch_id: str, site_key: str) -> dict[str, Any]:
         """Pause one site worker and release only its browser runtime."""
-        result = runtime.host_client().request("stop_site", {"batch_id": batch_id, "site_key": site_key})
+        result = runtime.host_request("stop_site", {"batch_id": batch_id, "site_key": site_key})
         if not result.get("ok"):
             return result
         actions = []
@@ -1309,7 +1316,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
     @server.tool()
     def careereng_cancel_site(batch_id: str, site_key: str, reason: str = "user_requested_cancel") -> dict[str, Any]:
         """Cancel one site without cancelling other sites in the batch."""
-        result = runtime.host_client().request(
+        result = runtime.host_request(
             "cancel_site",
             {"batch_id": batch_id, "site_key": site_key, "reason": reason},
         )
@@ -1355,7 +1362,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
     def careereng_cancel_jobs_batch(batch_id: str, reason: str = "user_requested_cancel") -> dict[str, Any]:
         """Cancel exactly one active batch and release only its site runtimes."""
         workers = workers_for_scope(batch_id=batch_id)
-        result = runtime.host_client().request(
+        result = runtime.host_request(
             "cancel_jobs_batch",
             {"batch_id": batch_id, "reason": reason},
         )
@@ -1372,7 +1379,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
 
         request = release_site_payload(site_key=site_key)
         if batch_id:
-            return runtime.host_client().request("release_site", {**request, "batch_id": batch_id})
+            return runtime.host_request("release_site", {**request, "batch_id": batch_id})
         return runtime.host_client().release_site(site_key=request["site_key"])
 
     @server.tool()
@@ -1382,7 +1389,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
             scope = _active_work_item_scope(runtime, work_item_id)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
-        result = runtime.host_client().request(
+        result = runtime.host_request(
             "agent_bridge_browser_list_tools",
             {"site_key": scope["site_key"], **_work_item_fence_payload(scope)},
         )
@@ -1404,7 +1411,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
             )
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
-        result = runtime.host_client().request(
+        result = runtime.host_request(
             "agent_bridge_browser_call_tool",
             {
                 "site_key": scope["site_key"],
@@ -1432,7 +1439,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
             )
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
-        result = runtime.host_client().request(
+        result = runtime.host_request(
             "agent_bridge_browser_run_sequence",
             {
                 "site_key": scope["site_key"],
@@ -1451,7 +1458,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
             scope = _active_work_item_scope(runtime, work_item_id)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
-        result = runtime.host_client().request(
+        result = runtime.host_request(
             "agent_bridge_state_list_tools",
             {"site_key": scope["site_key"], "phase": scope["phase"], **_work_item_fence_payload(scope)},
         )
@@ -1479,7 +1486,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
             targets = scope["apply_target_job_ids"]
             if len(targets) != 1 or str(apply_target_job_id or "").strip() != targets[0]:
                 return {"ok": False, "error": "apply phase result requires the active apply target fence"}
-        result = runtime.host_client().request(
+        result = runtime.host_request(
             "agent_bridge_state_call_tool",
             {
                 "site_key": scope["site_key"],
@@ -1518,7 +1525,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
             scope = _active_work_item_scope(runtime, work_item_id)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
-        return runtime.host_client().request(
+        return runtime.host_request(
             "agent_bridge_evolution_solution_complete",
             {
                 "site_key": scope["site_key"],
@@ -1536,7 +1543,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
             return {"ok": False, "error": str(exc)}
         if not scope["evolution_run_id"]:
             return {"ok": False, "error": "work item is not an evolution summary"}
-        return runtime.host_client().request(
+        return runtime.host_request(
             "agent_bridge_submit_evolution_proposal",
             {
                 "site_key": scope["site_key"],
@@ -1557,7 +1564,7 @@ def create_mcp_server(*, project_root: Path | None = None, workspace: Path | Non
             return {"ok": False, "error": "work item is not an evolution summary"}
         if str(run_id or "").strip() != scope["evolution_run_id"]:
             return {"ok": False, "error": "evolution run does not belong to this work item"}
-        return runtime.host_client().request(
+        return runtime.host_request(
             "agent_bridge_apply_evolution_solution",
             {
                 "site_key": scope["site_key"],

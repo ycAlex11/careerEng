@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlparse
@@ -30,6 +32,7 @@ from careereng.career.applications.identity_links import JobIdentityLinks
 from careereng.career.applications.site_modes import SITE_MODE_DRAFT, normalize_site_mode
 from careereng.platform.observability import PerformanceRecorder
 from careereng.platform.persistence import JSONLStore
+from careereng.platform.persistence.mutex import workspace_mutex
 from careereng.career.applications.posted_time import (
     current_posted_age_observation,
     normalize_posted_fields,
@@ -367,38 +370,43 @@ class SiteStore:
         return root / "browser" / "session.json"
 
     def ensure_browser_session(self, site_id: str) -> dict[str, Any]:
-        root = self.site_dir(site_id)
-        self._ensure_site_tree(root)
-        session_path = self.browser_session_path(site_id)
-        current = read_json(session_path)
-        site_payload = read_json(root / "site.json")
+        """Explicitly initialize or migrate a persisted browser session."""
+        return self.save_browser_session(site_id, {})
+
+    def load_browser_session(self, site_id: str) -> dict[str, Any]:
+        """Return a normalized view without persisting defaults or migrations."""
+        current = read_json(self.site_dir(site_id) / "browser" / "session.json")
         payload = self._default_browser_session(site_id)
         if isinstance(current, dict):
             payload.update({k: v for k, v in current.items() if v not in (None,)})
         payload["site_key"] = site_id
-        payload["profile_dir"] = str(self.browser_profile_dir(site_id))
+        payload["profile_dir"] = str(self.site_dir(site_id) / "browser" / "user_data")
         payload.pop("mcp_port", None)
         payload.pop("mcp_endpoint", None)
-        if isinstance(site_payload, dict):
-            site_payload.pop("mcp_port", None)
-        write_json(session_path, payload)
         return payload
 
-    def load_browser_session(self, site_id: str) -> dict[str, Any]:
-        session = read_json(self.browser_session_path(site_id))
-        if session:
-            return self.ensure_browser_session(site_id)
-        return self.ensure_browser_session(site_id)
-
     def save_browser_session(self, site_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        current = self.ensure_browser_session(site_id)
-        current.update(payload or {})
-        current["site_key"] = site_id
-        current["profile_dir"] = str(self.browser_profile_dir(site_id))
-        current.pop("mcp_port", None)
-        current.pop("mcp_endpoint", None)
-        write_json(self.browser_session_path(site_id), current)
-        return current
+        """Merge an owned-field patch under process/thread exclusion."""
+        session_path = self.browser_session_path(site_id)
+        with workspace_mutex(session_path):
+            current = self.load_browser_session(site_id)
+            current.update(payload or {})
+            current["site_key"] = site_id
+            current["profile_dir"] = str(self.browser_profile_dir(site_id))
+            current.pop("mcp_port", None)
+            current.pop("mcp_endpoint", None)
+            temporary_path = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=session_path.parent,
+                                                 prefix=".session-", delete=False) as handle:
+                    temporary_path = Path(handle.name)
+                    json.dump(current, handle, ensure_ascii=False, indent=2)
+                    handle.write("\n")
+                os.replace(temporary_path, session_path)
+            finally:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
+            return current
 
     def _migrate_legacy_site_skill(self, site_id: str) -> Path:
         skill_path = self.site_skill_path(site_id)

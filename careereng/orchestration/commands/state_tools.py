@@ -39,7 +39,6 @@ from careereng.orchestration.agent_protocol.state_tools import (
 )
 from careereng.orchestration.agent_protocol.results import phase_result_payload
 from careereng.orchestration.engine.phase_orchestration import (
-    phase_completion_gate,
     record_retrieval_history_evidence,
 )
 
@@ -77,21 +76,7 @@ def execute_state_tool(tool_name: str, arguments: dict[str, Any] | None, context
             return {"isError": True, "error": str(exc),
                     "content": [{"type": "text", "text": str(exc)}]}
     if normalized == PHASE_RESULT_TOOL:
-        payload = phase_result_payload(args)
-        structured = payload.get("structuredContent") if isinstance(payload.get("structuredContent"), dict) else {}
-        gate = phase_completion_gate(
-            phase_slug=str(getattr(context, "phase_slug", "") or ""),
-            result_status=str(structured.get("status") or ""),
-            phase_memory=getattr(context, "phase_memory", None),
-        )
-        if gate.allowed:
-            return payload
-        return {
-            "isError": True,
-            "error": "retrieval_confirmation_required",
-            "structuredContent": {"status": "continue_current", "reason": "retrieval_confirmation_required"},
-            "content": [{"type": "text", "text": gate.message}],
-        }
+        return phase_result_payload(args)
     if normalized == RECORD_JOBS_TOOL:
         payload = _record_jobs_payload(context=context, arguments=args)
         structured = payload.get("structuredContent") if isinstance(payload.get("structuredContent"), dict) else {}

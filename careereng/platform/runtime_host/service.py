@@ -29,6 +29,7 @@ from careereng.config.execution import (
     resolve_execution_backend,
 )
 from careereng.platform.sessions import SiteWorkerSessionStore
+from careereng.platform.persistence.mutex import workspace_mutex
 from careereng.orchestration.agent_protocol.runtime_lifecycle import RELEASE_SITE_OPERATION, release_site_payload
 from careereng.adapters.external_agents.work_orders import (
     activate_browser_agent_evolution_solution,
@@ -141,14 +142,8 @@ class RuntimeHostService:
         registry = NativeWorkerRegistry(self.workspace)
         work_item_id = str(before["work_item_id"])
         epoch = int(before.get("control_epoch") or 0)
-        from careereng.orchestration.worker_control.boundary import WorkerCommandBoundary
-
         try:
             with registry._lock:
-                guidance = WorkerCommandBoundary(self.workspace).pending(work_item_id, epoch)
-                if guidance:
-                    return {"ok": False, "error": "worker_guidance_pending", "executed": False,
-                            "guidance": guidance}
                 token = registry.record_activity(work_item_id, expected_control_epoch=epoch)
         except ValueError as exc:
             return {"ok": False, "error": str(exc), "executed": False}
@@ -1634,6 +1629,10 @@ class RuntimeHostService:
     def _record_effective_site_run(self, *, site_key: str, batch_id: str) -> None:
         """Record one already-closed site run without evaluating its business result."""
 
+        with workspace_mutex(self.workspace / "sessions" / "site_workers" / "effective_runs"):
+            self._record_completed_site_run(site_key=site_key, batch_id=batch_id)
+
+    def _record_completed_site_run(self, *, site_key: str, batch_id: str) -> None:
         normalized_site = str(site_key or "").strip()
         normalized_batch = str(batch_id or "").strip()
         if not normalized_site or not normalized_batch:
@@ -1643,6 +1642,11 @@ class RuntimeHostService:
         if job_store is None:
             return
         batch = job_store.load_batch(normalized_batch)
+        site = (batch.get("sites") or {}).get(normalized_site) or {}
+        if str(batch.get("status") or "") == "cancelled" or site.get("status") != "completed":
+            return
+        if (site.get("apply") or {}).get("status") in {"blocked", "failed", "cancelled"}:
+            return
         run_id = self._effective_site_run_id(batch, site_key=normalized_site, batch_id=normalized_batch)
         evidence = self._site_worker_sessions.site_evidence(normalized_site)
         for session in evidence.get("sessions", []):
@@ -1651,6 +1655,8 @@ class RuntimeHostService:
             bindings = session.get("batch_bindings") if isinstance(session.get("batch_bindings"), list) else []
             if not any(str(binding.get("batch_id") or "") == normalized_batch for binding in bindings if isinstance(binding, dict)):
                 continue
+            if run_id in (session.get("effective_run_ids") or []):
+                return
             updated = self._site_worker_sessions.record_effective_site_run(
                 worker_session_id=str(session.get("worker_session_id") or ""),
                 batch_id=normalized_batch,
@@ -1681,6 +1687,12 @@ class RuntimeHostService:
         worker = NativeWorkerRegistry(self.workspace).latest_for_session(worker_session_id)
         agent_id = str(worker.get("agent_id") or "")
         if not worker or not agent_id:
+            return
+        if str(worker.get("batch_id") or "") != str(batch_id or ""):
+            return
+        batch = self.loop.job_flow.job_store.load_batch(batch_id)
+        site = (batch.get("sites") or {}).get(str(worker.get("site_key") or "")) or {}
+        if batch.get("status") == "cancelled" or site.get("status") != "completed":
             return
         worker = NativeWorkerRegistry(self.workspace).update(
             str(worker.get("work_item_id") or ""),

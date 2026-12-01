@@ -1543,7 +1543,7 @@ class BrowserAutomationService:
                     message=f"{exc} ({active.runtime.log_path})",
                 )
             else:
-                session_state = self.site_store.ensure_browser_session(site_key)
+                session_state = self.site_store.load_browser_session(site_key)
                 apply_staged_resume_pdf_path = ""
                 if result is None:
                     if apply_resume_snapshot:
@@ -1770,7 +1770,7 @@ class BrowserAutomationService:
                                         "trace_ref": phase_result.trace_ref,
                                     },
                                 )
-                                session_state = self.site_store.ensure_browser_session(site_key)
+                                session_state = self.site_store.load_browser_session(site_key)
                                 continue
                             if phase_result.status == "blocked":
                                 message = phase_result.summary.strip() or f"{site_key} 需要先完成登录，关闭窗口后再回复 `{site_key} done`。"

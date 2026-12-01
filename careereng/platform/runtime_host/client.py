@@ -12,6 +12,7 @@ from .errors import (
     RuntimeHostAccessDeniedError,
     RuntimeHostError,
     RuntimeHostProtocolMismatchError,
+    RuntimeHostRequestError,
     RuntimeHostUnavailableError,
 )
 from .protocol import RUNTIME_HOST_PROTOCOL_VERSION, protocol_version_from, with_runtime_host_protocol
@@ -84,7 +85,7 @@ class RuntimeHostClient:
             ) from exc
         self._validate_response(response)
         if not bool(response.get("ok")):
-            raise RuntimeHostUnavailableError(str(response.get("error") or "runtime host request failed"))
+            raise RuntimeHostRequestError(response)
         return response
 
     def shutdown(
